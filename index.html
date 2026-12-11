@@ -168,7 +168,7 @@
         id="hourlyReportModal"
         class="fixed inset-0 z-[75] hidden items-center justify-center p-4 bg-[#0F172A]/65 backdrop-blur-xs"
     >
-        <div class="w-full max-w-[460px] bg-white rounded-[16px] warehouse-card p-6">
+        <div class="w-full max-w-[480px] bg-white rounded-[16px] warehouse-card p-6 max-h-[90vh] overflow-y-auto">
             <div class="flex items-center justify-between gap-3 mb-4">
                 <div>
                     <h2 class="text-[18px] font-bold text-[#0F172A]">Báo cáo tạo mã theo giờ</h2>
@@ -181,6 +181,57 @@
                 >
                     Đóng
                 </button>
+            </div>
+
+            <!-- Cấu hình hệ thống: Maintenance Mode & Hourly Limit -->
+            <div class="mb-4 p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="text-[12.5px] font-medium text-[#334155]">
+                        Maintenance Mode:
+                        <span id="adminMaintenanceStatusText" class="font-bold text-[#0F172A]">Tắt</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <button
+                            id="btnEnableMaintenance"
+                            type="button"
+                            onclick="setSystemMaintenanceMode(true)"
+                            class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[12px] font-semibold cursor-pointer"
+                        >
+                            Bật bảo trì
+                        </button>
+                        <button
+                            id="btnDisableMaintenance"
+                            type="button"
+                            onclick="setSystemMaintenanceMode(false)"
+                            class="px-3 py-1.5 rounded-lg bg-white hover:bg-[#F1F5F9] border border-[#CBD5E1] text-[#334155] text-[12px] font-semibold cursor-pointer"
+                        >
+                            Tắt bảo trì
+                        </button>
+                    </div>
+                </div>
+
+                <div class="pt-2.5 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
+                    <label for="adminHourlyLimitInput" class="text-[12.5px] font-medium text-[#334155] shrink-0">
+                        Giới hạn mã / giờ:
+                    </label>
+                    <div class="flex items-center gap-2">
+                        <input
+                            id="adminHourlyLimitInput"
+                            type="number"
+                            min="0"
+                            step="1"
+                            class="w-28 px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] bg-white font-mono-code text-[13px] font-semibold text-[#0F172A] focus:outline-none focus:border-[#164E31]"
+                        />
+                        <button
+                            type="button"
+                            onclick="saveSystemHourlyLimit()"
+                            class="btn-primary-forest px-3 py-1.5 rounded-lg text-white text-[12px] font-semibold cursor-pointer"
+                        >
+                            Lưu limit
+                        </button>
+                    </div>
+                </div>
+                <p id="adminConfigFeedback" class="text-[11.5px] font-medium text-[#164E31] hidden"></p>
             </div>
 
             <!-- Cụm nút điều khiển hiển thị số máy trên tất cả các máy -->
@@ -217,7 +268,7 @@
                 ></select>
             </div>
 
-            <div id="reportTableWrap" class="max-h-[280px] overflow-y-auto rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
+            <div id="reportTableWrap" class="max-h-[240px] overflow-y-auto rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
                 <table class="w-full text-left border-collapse text-[13px]">
                     <thead>
                         <tr class="border-b border-[#E2E8F0] bg-[#F1F5F9] text-[#475569]">
@@ -392,7 +443,7 @@
     <script type="module">
         import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js';
         import { getDatabase, ref, get, set, push, runTransaction, onValue, off } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js';
-        import { MAINTENANCE_MODE, HOURLY_LIMIT } from './config.js';
+        import { MAINTENANCE_MODE as DEFAULT_MAINTENANCE_MODE, HOURLY_LIMIT as DEFAULT_HOURLY_LIMIT } from './config.js';
 
         const firebaseConfig = {
             apiKey: "AIzaSyDBTx76GSkAp8wDx8TFm99KXiRqkkEN0CI",
@@ -413,6 +464,10 @@
         const DISMISSED_BADGE_SIGNAL_KEY = 'DXLM_DISMISSED_BADGE_SIGNAL';
         const ADMIN_SECRET = 'huysabo';
 
+        let activeMaintenanceMode = Boolean(DEFAULT_MAINTENANCE_MODE);
+        let activeHourlyLimit = Number.isFinite(Number(DEFAULT_HOURLY_LIMIT)) ? Number(DEFAULT_HOURLY_LIMIT) : 20000;
+        let latestHourlyCount = 0;
+
         let copyResetTimer = null;
         let isGenerating = false;
         let isHourlyLimitReached = false;
@@ -426,16 +481,120 @@
             return String(num).padStart(size, '0');
         }
 
+        function syncAdminConfigUI() {
+            const statusText = document.getElementById('adminMaintenanceStatusText');
+            const limitInput = document.getElementById('adminHourlyLimitInput');
+
+            if (statusText) {
+                statusText.textContent = activeMaintenanceMode ? 'Đang bật' : 'Đang tắt';
+                statusText.className = activeMaintenanceMode
+                    ? 'font-bold text-amber-700'
+                    : 'font-bold text-[#164E31]';
+            }
+
+            if (limitInput && document.activeElement !== limitInput) {
+                limitInput.value = String(activeHourlyLimit);
+            }
+        }
+
+        function showAdminConfigFeedback(msg, isError = false) {
+            const el = document.getElementById('adminConfigFeedback');
+            if (!el) return;
+            el.textContent = msg;
+            el.className = isError
+                ? 'text-[11.5px] font-medium text-red-600'
+                : 'text-[11.5px] font-medium text-[#164E31]';
+            el.classList.remove('hidden');
+        }
+
         function applyMaintenanceVisibility() {
             const overlay = document.getElementById('maintenanceOverlay');
             if (!overlay) return;
-            if (MAINTENANCE_MODE) {
+            if (activeMaintenanceMode) {
                 overlay.classList.remove('hidden');
                 overlay.classList.add('flex');
             } else {
                 overlay.classList.add('hidden');
                 overlay.classList.remove('flex');
             }
+            syncAdminConfigUI();
+        }
+
+        function evaluateHourlyLimitLock() {
+            setHourlyLimitLocked(Number(latestHourlyCount || 0) > activeHourlyLimit);
+        }
+
+        async function setSystemMaintenanceMode(enabled) {
+            const nextVal = Boolean(enabled);
+            activeMaintenanceMode = nextVal;
+            applyMaintenanceVisibility();
+
+            if (!db) {
+                showAdminConfigFeedback('Đã cập nhật cục bộ (chưa kết nối Firebase).');
+                return;
+            }
+
+            try {
+                await set(ref(db, 'systemConfig/maintenanceMode'), nextVal);
+                showAdminConfigFeedback(nextVal ? 'Đã bật Maintenance Mode cho toàn hệ thống.' : 'Đã tắt Maintenance Mode.');
+            } catch (err) {
+                console.error('Lỗi cập nhật maintenanceMode:', err);
+                showAdminConfigFeedback('Không lưu được Maintenance Mode lên Firebase.', true);
+            }
+        }
+
+        async function saveSystemHourlyLimit() {
+            const input = document.getElementById('adminHourlyLimitInput');
+            if (!input) return;
+
+            const parsed = Number(input.value);
+            if (!Number.isInteger(parsed) || parsed < 0) {
+                showAdminConfigFeedback('Vui lòng nhập số nguyên lớn hơn hoặc bằng 0.', true);
+                return;
+            }
+
+            activeHourlyLimit = parsed;
+            syncAdminConfigUI();
+            evaluateHourlyLimitLock();
+
+            if (!db) {
+                showAdminConfigFeedback(`Đã cập nhật giới hạn cục bộ: ${parsed} mã/giờ.`);
+                return;
+            }
+
+            try {
+                await set(ref(db, 'systemConfig/hourlyLimit'), parsed);
+                showAdminConfigFeedback(`Đã lưu giới hạn mới: ${parsed} mã/giờ.`);
+            } catch (err) {
+                console.error('Lỗi cập nhật hourlyLimit:', err);
+                showAdminConfigFeedback('Không lưu được giới hạn mới lên Firebase.', true);
+            }
+        }
+
+        function watchSystemConfigOnFirebase() {
+            if (!db) return;
+
+            onValue(ref(db, 'systemConfig/maintenanceMode'), (snap) => {
+                if (snap.exists()) {
+                    activeMaintenanceMode = Boolean(snap.val());
+                } else {
+                    activeMaintenanceMode = Boolean(DEFAULT_MAINTENANCE_MODE);
+                }
+                applyMaintenanceVisibility();
+            });
+
+            onValue(ref(db, 'systemConfig/hourlyLimit'), (snap) => {
+                if (snap.exists()) {
+                    const val = Number(snap.val());
+                    if (Number.isFinite(val) && val >= 0) {
+                        activeHourlyLimit = val;
+                    }
+                } else {
+                    activeHourlyLimit = Number.isFinite(Number(DEFAULT_HOURLY_LIMIT)) ? Number(DEFAULT_HOURLY_LIMIT) : 20000;
+                }
+                syncAdminConfigUI();
+                evaluateHourlyLimitLock();
+            });
         }
 
         function getDateAndHourKeys(now = new Date()) {
@@ -621,8 +780,8 @@
             watchedHourPath = nextPath;
             const countRef = ref(db, nextPath);
             watchedHourCallback = (snap) => {
-                const count = Number(snap.val() || 0);
-                setHourlyLimitLocked(count > HOURLY_LIMIT);
+                latestHourlyCount = Number(snap.val() || 0);
+                evaluateHourlyLimitLock();
             };
             onValue(countRef, watchedHourCallback);
         }
@@ -727,17 +886,19 @@
             const countRef = ref(db, `hourlyCounts/${dateKey}/${hourKey}/count`);
             const txResult = await runTransaction(countRef, (currentVal) => {
                 const currentCount = Number(currentVal || 0);
-                if (currentCount > HOURLY_LIMIT) {
+                if (currentCount > activeHourlyLimit) {
                     return currentCount;
                 }
                 return currentCount + 1;
             });
 
             const finalCount = Number(txResult.snapshot?.val() || 0);
-            if (!txResult.committed || finalCount > HOURLY_LIMIT) {
+            latestHourlyCount = finalCount;
+            if (!txResult.committed || finalCount > activeHourlyLimit) {
                 const checkSnap = await get(countRef);
                 const latestCount = Number(checkSnap.val() || finalCount);
-                if (latestCount > HOURLY_LIMIT) {
+                latestHourlyCount = latestCount;
+                if (latestCount > activeHourlyLimit) {
                     setHourlyLimitLocked(true);
                     return { limitReached: true, count: latestCount };
                 }
@@ -805,7 +966,8 @@
 
             if (db) {
                 const currentCountSnap = await get(ref(db, `hourlyCounts/${initKeys.dateKey}/${initKeys.hourKey}/count`));
-                if (Number(currentCountSnap.val() || 0) > HOURLY_LIMIT) {
+                latestHourlyCount = Number(currentCountSnap.val() || 0);
+                if (latestHourlyCount > activeHourlyLimit) {
                     setHourlyLimitLocked(true);
                     return;
                 }
@@ -989,6 +1151,9 @@
             if (!modal) return;
             const currentHourKey = padZero(new Date().getHours());
             populateHourSelect(currentHourKey);
+            syncAdminConfigUI();
+            const fbEl = document.getElementById('adminConfigFeedback');
+            if (fbEl) fbEl.classList.add('hidden');
             modal.classList.remove('hidden');
             modal.classList.add('flex');
             loadHourlyDeviceReport();
@@ -1092,12 +1257,15 @@
         window.loadHourlyDeviceReport = loadHourlyDeviceReport;
         window.setBroadcastDeviceBadge = setBroadcastDeviceBadge;
         window.dismissDeviceNumberToast = dismissDeviceNumberToast;
+        window.setSystemMaintenanceMode = setSystemMaintenanceMode;
+        window.saveSystemHourlyLimit = saveSystemHourlyLimit;
 
         applyMaintenanceVisibility();
 
         try {
             const app = initializeApp(firebaseConfig);
             db = getDatabase(app);
+            watchSystemConfigOnFirebase();
             const nowInit = getDateAndHourKeys(new Date());
             watchHourlyLimitOnFirebase(nowInit.dateKey, nowInit.hourKey);
             watchDeviceBadgeBroadcast();
