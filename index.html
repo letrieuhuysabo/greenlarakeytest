@@ -220,7 +220,7 @@
             </button>
         </div>
 
-        <!-- Chú thích trạng thái khi trùng mã đang tạo lại hoặc chờ đủ 1 giây -->
+        <!-- Chú thích trạng thái khi trùng mã đang tạo lại hoặc chưa đủ cooldown 1 giây -->
         <p id="statusNote" class="mt-3 text-center text-[12px] font-medium text-[#164E31] hidden"></p>
 
         <!-- Credit ở cuối modal -->
@@ -293,7 +293,6 @@
         const LAST_GEN_STORAGE_KEY = 'DXLM_LAST_GENERATED_AT_MS';
 
         let copyResetTimer = null;
-        let cooldownTimer = null;
         let isGenerating = false;
         let db = null;
 
@@ -413,22 +412,16 @@
             }
         }
 
-        function scheduleRemainingCooldown(remainingMs) {
-            if (cooldownTimer) {
-                clearTimeout(cooldownTimer);
-                cooldownTimer = null;
-            }
+        function showCooldownNotice() {
             const statusNote = document.getElementById('statusNote');
-            statusNote.textContent = `Vui lòng đợi đủ 1 giây trước khi tạo mã mới (${(remainingMs / 1000).toFixed(1)}s)...`;
+            statusNote.textContent = 'Phải chờ 1 giây mới có thể tạo mã mới.';
             statusNote.classList.remove('hidden');
+        }
 
-            cooldownTimer = setTimeout(() => {
-                cooldownTimer = null;
-                if (!isGenerating) {
-                    statusNote.textContent = '';
-                    statusNote.classList.add('hidden');
-                }
-            }, remainingMs);
+        function hideCooldownNotice() {
+            const statusNote = document.getElementById('statusNote');
+            statusNote.textContent = '';
+            statusNote.classList.add('hidden');
         }
 
         function renderTicketToUI(fullCode, createdDate, createdTime) {
@@ -484,7 +477,7 @@
             const nowCheck = new Date();
             const elapsed = nowCheck.getTime() - getLastGeneratedAtMs();
             if (elapsed >= 0 && elapsed < COOLDOWN_MS) {
-                scheduleRemainingCooldown(COOLDOWN_MS - elapsed);
+                showCooldownNotice();
                 return;
             }
 
@@ -540,6 +533,7 @@
 
                     renderTicketToUI(fullCode, createdDate, createdTime);
                     setGeneratingSpinner(false, '');
+                    hideCooldownNotice();
                     resetCopyState();
                     break;
                 }
