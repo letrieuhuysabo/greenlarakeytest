@@ -84,9 +84,9 @@
 </head>
 <body class="min-h-screen flex items-center justify-center p-4 sm:p-6">
 
-    <!-- Màn hình phủ kín toàn bộ khi đạt giới hạn 1.000.000 mã trong ngày -->
+    <!-- Màn hình phủ kín toàn bộ khi số mã trong giờ vượt qua 1000 -->
     <div
-        id="dailyLimitOverlay"
+        id="hourlyLimitOverlay"
         aria-live="assertive"
         class="fixed inset-0 z-[60] hidden items-center justify-center p-4 bg-[#0F172A]"
     >
@@ -99,10 +99,10 @@
                 </svg>
             </div>
             <h2 class="text-[20px] font-bold tracking-tight text-[#0F172A]">
-                Đã hết mã trong ngày
+                Đã hết mã trong giờ
             </h2>
             <p class="mt-2.5 text-[14px] text-[#475569] leading-relaxed">
-                Đã hết mã trong ngày, vui lòng liên hệ Dương Duy hoặc Triệu Huy để xử lý.
+                Đã hết mã trong giờ, vui lòng liên hệ Dương Duy hoặc Triệu Huy để xử lý.
             </p>
         </div>
     </div>
@@ -296,7 +296,7 @@
 
     <script type="module">
         import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js';
-        import { getDatabase, ref, get, set, push, runTransaction, onValue } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js';
+        import { getDatabase, ref, get, set, push, runTransaction, onValue, off } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js';
 
         const firebaseConfig = {
             apiKey: "AIzaSyDBTx76GSkAp8wDx8TFm99KXiRqkkEN0CI",
@@ -309,36 +309,42 @@
             measurementId: "G-T3FHQJ16Z3"
         };
 
-        const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-        const DIGITS = '0123456789';
-        const ALL_CHARS = LETTERS + DIGITS;
+        const ALL_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
         const COOLDOWN_MS = 1000;
-        const DAILY_LIMIT = 1000000;
+        const HOURLY_LIMIT = 1000; // Vượt qua 1000 mã (> 1000) trong 1 giờ sẽ khóa
         const LAST_GEN_STORAGE_KEY = 'DXLM_LAST_GENERATED_AT_MS';
 
         let copyResetTimer = null;
         let isGenerating = false;
-        let isDailyLimitReached = false;
+        let isHourlyLimitReached = false;
+        let watchedHourPath = null;
+        let watchedHourCallback = null;
         let db = null;
 
         function padZero(num, size = 2) {
             return String(num).padStart(size, '0');
         }
 
-        function getTodayDateKey(now = new Date()) {
+        function getDateAndHourKeys(now = new Date()) {
             const yyyy = now.getFullYear();
             const mm = padZero(now.getMonth() + 1);
             const dd = padZero(now.getDate());
-            return `${yyyy}${mm}${dd}`;
+            const hh = padZero(now.getHours());
+            return {
+                dateKey: `${yyyy}${mm}${dd}`,
+                hourKey: hh,
+                createdDate: `${dd}/${mm}/${yyyy}`,
+                createdTime: `${hh}:${padZero(now.getMinutes())}:${padZero(now.getSeconds())}`
+            };
         }
 
-        function setDailyLimitLocked(locked) {
-            isDailyLimitReached = Boolean(locked);
-            const overlay = document.getElementById('dailyLimitOverlay');
+        function setHourlyLimitLocked(locked) {
+            isHourlyLimitReached = Boolean(locked);
+            const overlay = document.getElementById('hourlyLimitOverlay');
             const refreshBtn = document.getElementById('refreshBtn');
 
             if (overlay) {
-                if (isDailyLimitReached) {
+                if (isHourlyLimitReached) {
                     overlay.classList.remove('hidden');
                     overlay.classList.add('flex');
                 } else {
@@ -348,8 +354,8 @@
             }
 
             if (refreshBtn) {
-                refreshBtn.disabled = isDailyLimitReached;
-                if (isDailyLimitReached) {
+                refreshBtn.disabled = isHourlyLimitReached;
+                if (isHourlyLimitReached) {
                     refreshBtn.classList.add('opacity-60', 'cursor-not-allowed', 'pointer-events-none');
                 } else {
                     refreshBtn.classList.remove('opacity-60', 'cursor-not-allowed', 'pointer-events-none');
@@ -357,22 +363,22 @@
             }
         }
 
-        function watchDailyLimitOnFirebase(dateKey) {
+        function watchHourlyLimitOnFirebase(dateKey, hourKey) {
             if (!db) return;
-            const countRef = ref(db, `dailyCounts/${dateKey}/count`);
-            onValue(countRef, (snap) => {
-                const count = Number(snap.val() || 0);
-                setDailyLimitLocked(count >= DAILY_LIMIT);
-            });
-        }
+            const nextPath = `hourlyCounts/${dateKey}/${hourKey}/count`;
+            if (watchedHourPath === nextPath && watchedHourCallback) return;
 
-        function hashFnv1a(input) {
-            let hash = 0x811c9dc5;
-            for (let i = 0; i < input.length; i++) {
-                hash ^= input.charCodeAt(i);
-                hash = Math.imul(hash, 0x01000193);
+            if (watchedHourPath && watchedHourCallback) {
+                off(ref(db, watchedHourPath), 'value', watchedHourCallback);
             }
-            return hash >>> 0;
+
+            watchedHourPath = nextPath;
+            const countRef = ref(db, nextPath);
+            watchedHourCallback = (snap) => {
+                const count = Number(snap.val() || 0);
+                setHourlyLimitLocked(count > HOURLY_LIMIT);
+            };
+            onValue(countRef, watchedHourCallback);
         }
 
         function randomInt(maxExclusive) {
@@ -390,49 +396,32 @@
             return Math.floor(Math.random() * maxExclusive);
         }
 
-        function getTimeString(now) {
-            return `${now.getFullYear()}${padZero(now.getMonth() + 1)}${padZero(now.getDate())}${padZero(now.getHours())}${padZero(now.getMinutes())}${padZero(now.getSeconds())}${padZero(now.getMilliseconds(), 3)}`;
-        }
+        /**
+         * Ký tự 1: giờ (10 -> T, 11 -> E, 12 -> W, 1..9 -> 1..9; các giờ khác quy đổi 1 ký tự base36)
+         * Ký tự 2: A (AM, < 12h) hoặc P (PM, >= 12h)
+         * Ký tự 3 & 4: 2 ký tự ngẫu nhiên bất kỳ (chữ hoặc số, không ràng buộc)
+         */
+        function generateFourCharSuffix(now) {
+            const hours = now.getHours();
 
-        function generateRandomTail(length = 8) {
-            let tail = '';
-            for (let i = 0; i < length; i++) {
-                tail += ALL_CHARS.charAt(randomInt(ALL_CHARS.length));
-            }
-            return tail;
-        }
-
-        function generateMixedSuffix(now, length = 4) {
-            const timePart = getTimeString(now);
-            const randomTail = generateRandomTail(8);
-
-            const combinedSeed = `${timePart}::${randomTail}`;
-            const combinedHash = hashFnv1a(combinedSeed);
-
-            const chars = [
-                LETTERS.charAt(randomInt(LETTERS.length)),
-                DIGITS.charAt(randomInt(DIGITS.length))
-            ];
-
-            const base36Part = (combinedHash % (36 ** Math.max(1, length - 2)))
-                .toString(36)
-                .toUpperCase()
-                .padStart(Math.max(1, length - 2), '0');
-
-            for (let i = 0; i < base36Part.length && chars.length < length; i++) {
-                chars.push(base36Part[i]);
+            let firstChar;
+            if (hours === 10) {
+                firstChar = 'T';
+            } else if (hours === 11) {
+                firstChar = 'E';
+            } else if (hours === 12) {
+                firstChar = 'W';
+            } else if (hours >= 1 && hours <= 9) {
+                firstChar = String(hours);
+            } else {
+                firstChar = ALL_CHARS.charAt(hours % ALL_CHARS.length);
             }
 
-            while (chars.length < length) {
-                chars.push(ALL_CHARS.charAt(randomInt(ALL_CHARS.length)));
-            }
+            const secondChar = hours < 12 ? 'A' : 'P';
+            const thirdChar = ALL_CHARS.charAt(randomInt(ALL_CHARS.length));
+            const fourthChar = ALL_CHARS.charAt(randomInt(ALL_CHARS.length));
 
-            for (let i = chars.length - 1; i > 0; i--) {
-                const j = randomInt(i + 1);
-                [chars[i], chars[j]] = [chars[j], chars[i]];
-            }
-
-            return chars.slice(0, length).join('');
+            return `${firstChar}${secondChar}${thirdChar}${fourthChar}`;
         }
 
         function getLastGeneratedAtMs() {
@@ -466,7 +455,7 @@
                 }
             } else {
                 refreshIcon.classList.remove('animate-spin-continuous');
-                refreshBtn.disabled = isDailyLimitReached;
+                refreshBtn.disabled = isHourlyLimitReached;
                 refreshBtn.classList.remove('opacity-70', 'cursor-not-allowed');
                 if (!noteText) {
                     statusNote.textContent = '';
@@ -503,28 +492,27 @@
         }
 
         /**
-         * Tăng biến đếm số mã trong ngày trên Firebase:
-         * - Nếu đã >= DAILY_LIMIT (1.000.000): không tăng thêm, khóa toàn bộ máy và trả về { limitReached: true }.
-         * - Ngược lại tăng count lên 1 và trả về { limitReached: false, count }.
+         * Tăng biến đếm theo ngày + giờ trên Firebase:
+         * Nếu số lượng mã tạo ra trong giờ vượt qua 1000 (> 1000) thì khóa trên tất cả các máy.
          */
-        async function incrementDailyCountOnFirebase(dateKey) {
+        async function incrementHourlyCountOnFirebase(dateKey, hourKey) {
             if (!db) return { limitReached: false, count: 0 };
 
-            const countRef = ref(db, `dailyCounts/${dateKey}/count`);
+            const countRef = ref(db, `hourlyCounts/${dateKey}/${hourKey}/count`);
             const txResult = await runTransaction(countRef, (currentVal) => {
                 const currentCount = Number(currentVal || 0);
-                if (currentCount >= DAILY_LIMIT) {
+                if (currentCount > HOURLY_LIMIT) {
                     return currentCount;
                 }
                 return currentCount + 1;
             });
 
             const finalCount = Number(txResult.snapshot?.val() || 0);
-            if (!txResult.committed || finalCount >= DAILY_LIMIT) {
+            if (!txResult.committed || finalCount > HOURLY_LIMIT) {
                 const checkSnap = await get(countRef);
                 const latestCount = Number(checkSnap.val() || finalCount);
-                if (latestCount >= DAILY_LIMIT) {
-                    setDailyLimitLocked(true);
+                if (latestCount > HOURLY_LIMIT) {
+                    setHourlyLimitLocked(true);
                     return { limitReached: true, count: latestCount };
                 }
             }
@@ -532,20 +520,24 @@
             return { limitReached: false, count: finalCount };
         }
 
-        async function checkAndSaveTicketOnFirebase({ dateKey, fullCode, createdDate, createdTime, milisecond, createdAtMs }) {
+        /**
+         * Kiểm tra và lưu mã chỉ trong phạm vi ngày + giờ hiện tại trên Firebase
+         */
+        async function checkAndSaveTicketInHourOnFirebase({ dateKey, hourKey, fullCode, createdDate, createdTime, milisecond, createdAtMs }) {
             if (!db) return false;
 
-            const ticketRef = ref(db, `tickets/${dateKey}/${fullCode}`);
+            const ticketRef = ref(db, `tickets/${dateKey}/${hourKey}/${fullCode}`);
             const snap = await get(ticketRef);
 
             if (snap.exists()) {
                 const existingData = snap.val() || {};
                 const existingTime = existingData.createdAt || '??:??:??';
-                const dupRef = ref(db, `duplicateLogs/${dateKey}`);
+                const dupRef = ref(db, `duplicateLogs/${dateKey}/${hourKey}`);
 
                 await push(dupRef, {
                     code: fullCode,
                     date: createdDate,
+                    hour: hourKey,
                     duplicatedAt: createdTime,
                     existingCreatedAt: existingTime,
                     milisecond,
@@ -559,6 +551,7 @@
             await set(ticketRef, {
                 code: fullCode,
                 date: createdDate,
+                hour: hourKey,
                 createdAt: createdTime,
                 milisecond,
                 createdAtMs
@@ -568,19 +561,19 @@
         }
 
         async function generateNewTicket() {
-            if (isGenerating || isDailyLimitReached) {
-                if (isDailyLimitReached) setDailyLimitLocked(true);
+            if (isGenerating || isHourlyLimitReached) {
+                if (isHourlyLimitReached) setHourlyLimitLocked(true);
                 return;
             }
 
             const nowCheck = new Date();
-            const todayKey = getTodayDateKey(nowCheck);
-            watchDailyLimitOnFirebase(todayKey);
+            const initKeys = getDateAndHourKeys(nowCheck);
+            watchHourlyLimitOnFirebase(initKeys.dateKey, initKeys.hourKey);
 
             if (db) {
-                const currentCountSnap = await get(ref(db, `dailyCounts/${todayKey}/count`));
-                if (Number(currentCountSnap.val() || 0) >= DAILY_LIMIT) {
-                    setDailyLimitLocked(true);
+                const currentCountSnap = await get(ref(db, `hourlyCounts/${initKeys.dateKey}/${initKeys.hourKey}/count`));
+                if (Number(currentCountSnap.val() || 0) > HOURLY_LIMIT) {
+                    setHourlyLimitLocked(true);
                     return;
                 }
             }
@@ -606,26 +599,19 @@
 
                 while (true) {
                     const now = new Date();
-                    const yyyy = now.getFullYear();
-                    const mm = padZero(now.getMonth() + 1);
-                    const dd = padZero(now.getDate());
-                    const hh = padZero(now.getHours());
-                    const min = padZero(now.getMinutes());
-                    const ss = padZero(now.getSeconds());
-                    const ms = now.getMilliseconds();
+                    const { dateKey, hourKey, createdDate, createdTime } = getDateAndHourKeys(now);
+                    watchHourlyLimitOnFirebase(dateKey, hourKey);
 
-                    const dateKey = `${yyyy}${mm}${dd}`;
-                    const createdDate = `${dd}/${mm}/${yyyy}`;
-                    const createdTime = `${hh}:${min}:${ss}`;
-                    const suffix = generateMixedSuffix(now, 4);
+                    const suffix = generateFourCharSuffix(now);
                     const fullCode = `DXLM-${dateKey}-${suffix}`;
 
-                    const isDuplicate = await checkAndSaveTicketOnFirebase({
+                    const isDuplicate = await checkAndSaveTicketInHourOnFirebase({
                         dateKey,
+                        hourKey,
                         fullCode,
                         createdDate,
                         createdTime,
-                        milisecond: ms,
+                        milisecond: now.getMilliseconds(),
                         createdAtMs: now.getTime()
                     });
 
@@ -641,7 +627,7 @@
                         continue;
                     }
 
-                    const counterResult = await incrementDailyCountOnFirebase(dateKey);
+                    const counterResult = await incrementHourlyCountOnFirebase(dateKey, hourKey);
                     if (counterResult.limitReached) {
                         setGeneratingSpinner(false, '');
                         return;
@@ -723,7 +709,8 @@
         try {
             const app = initializeApp(firebaseConfig);
             db = getDatabase(app);
-            watchDailyLimitOnFirebase(getTodayDateKey());
+            const nowInit = getDateAndHourKeys(new Date());
+            watchHourlyLimitOnFirebase(nowInit.dateKey, nowInit.hourKey);
         } catch (err) {
             console.warn('Chưa khởi tạo được Firebase, kiểm tra lại firebaseConfig:', err);
         }
