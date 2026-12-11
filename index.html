@@ -84,7 +84,7 @@
 </head>
 <body class="min-h-screen flex items-center justify-center p-4 sm:p-6">
 
-    <!-- Màn hình phủ kín toàn bộ khi số mã trong giờ vượt qua 1000 -->
+    <!-- Màn hình phủ kín toàn bộ khi số mã trong giờ vượt qua 20000 -->
     <div
         id="hourlyLimitOverlay"
         aria-live="assertive"
@@ -312,7 +312,7 @@
         const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
         const RANDOM_POOL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
         const COOLDOWN_MS = 1000;
-        const HOURLY_LIMIT = 1000; // Vượt qua 1000 mã (> 1000) trong 1 giờ sẽ khóa
+        const HOURLY_LIMIT = 20000; // Vượt qua 20000 mã (> 20000) trong 1 giờ sẽ khóa
         const LAST_GEN_STORAGE_KEY = 'DXLM_LAST_GENERATED_AT_MS';
 
         let copyResetTimer = null;
@@ -482,7 +482,7 @@
 
         /**
          * Tăng biến đếm theo ngày + giờ trên Firebase:
-         * Nếu số lượng mã tạo ra trong giờ vượt qua 1000 (> 1000) thì khóa trên tất cả các máy.
+         * Nếu số lượng mã tạo ra trong giờ vượt qua 20000 (> 20000) thì khóa trên tất cả các máy.
          */
         async function incrementHourlyCountOnFirebase(dateKey, hourKey) {
             if (!db) return { limitReached: false, count: 0 };
