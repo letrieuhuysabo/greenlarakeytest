@@ -183,6 +183,29 @@
                 </button>
             </div>
 
+            <!-- Cụm nút điều khiển hiển thị số máy trên tất cả các máy -->
+            <div class="mb-4 p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[12.5px] font-medium text-[#334155]">
+                    Hiển thị số ở góc dưới các máy:
+                </span>
+                <div class="flex items-center gap-2">
+                    <button
+                        type="button"
+                        onclick="setBroadcastDeviceBadge(true)"
+                        class="btn-primary-forest px-3 py-1.5 rounded-lg text-white text-[12px] font-semibold cursor-pointer"
+                    >
+                        Hiện trên các máy
+                    </button>
+                    <button
+                        type="button"
+                        onclick="setBroadcastDeviceBadge(false)"
+                        class="px-3 py-1.5 rounded-lg bg-white hover:bg-[#F1F5F9] border border-[#CBD5E1] text-[#334155] text-[12px] font-semibold cursor-pointer"
+                    >
+                        Tắt trên các máy
+                    </button>
+                </div>
+            </div>
+
             <div class="flex items-center gap-2.5 mb-4">
                 <label for="reportHourSelect" class="text-[13px] font-semibold text-[#334155] shrink-0">
                     Khung giờ:
@@ -210,6 +233,35 @@
                 </table>
             </div>
         </div>
+    </div>
+
+    <!-- Hộp thoại nhỏ ở góc dưới màn hình hiển thị số của máy hiện tại (không tự biến mất, có nút tắt) -->
+    <div
+        id="deviceNumberToast"
+        aria-live="polite"
+        class="fixed bottom-4 right-4 z-[65] hidden items-center gap-3.5 px-4 py-3 rounded-2xl bg-white warehouse-card border border-[#CBD5E1]"
+    >
+        <div class="w-9 h-9 rounded-xl bg-[#164E31]/[0.08] border border-[#164E31]/15 text-[#164E31] flex items-center justify-center shrink-0">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect width="14" height="20" x="5" y="2" rx="2" ry="2"/>
+                <path d="M12 18h.01"/>
+            </svg>
+        </div>
+        <div class="pr-1">
+            <p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#64748B]">
+                Số máy hiện tại
+            </p>
+            <p id="deviceBadgeNumberText" class="font-mono-code text-[18px] font-bold text-[#164E31] leading-tight">
+                Máy #--
+            </p>
+        </div>
+        <button
+            type="button"
+            onclick="dismissDeviceNumberToast()"
+            class="px-3 py-1.5 rounded-lg bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#CBD5E1] text-[12.5px] font-semibold text-[#334155] cursor-pointer shrink-0"
+        >
+            Tắt
+        </button>
     </div>
 
     <!-- Thẻ card chính căn giữa màn hình -->
@@ -367,6 +419,8 @@
         let watchedHourCallback = null;
         let db = null;
         let currentDeviceNumber = null;
+        let lastBroadcastSignalId = null;
+        let isBadgeDismissedLocally = false;
 
         function padZero(num, size = 2) {
             return String(num).padStart(size, '0');
@@ -397,6 +451,64 @@
             };
         }
 
+        function updateDeviceBadgeLabel() {
+            const labelEl = document.getElementById('deviceBadgeNumberText');
+            if (!labelEl) return;
+            labelEl.textContent = currentDeviceNumber ? `Máy #${currentDeviceNumber}` : 'Máy #--';
+        }
+
+        function showDeviceNumberToast() {
+            const toast = document.getElementById('deviceNumberToast');
+            if (!toast) return;
+            updateDeviceBadgeLabel();
+            toast.classList.remove('hidden');
+            toast.classList.add('flex');
+        }
+
+        function dismissDeviceNumberToast() {
+            isBadgeDismissedLocally = true;
+            const toast = document.getElementById('deviceNumberToast');
+            if (!toast) return;
+            toast.classList.add('hidden');
+            toast.classList.remove('flex');
+        }
+
+        async function setBroadcastDeviceBadge(visible) {
+            if (!db) return;
+            const signalId = visible ? `${Date.now()}_${randomInt(100000)}` : null;
+            await set(ref(db, 'deviceBadgeBroadcast'), {
+                visible: Boolean(visible),
+                signalId,
+                updatedAt: Date.now()
+            });
+        }
+
+        function watchDeviceBadgeBroadcast() {
+            if (!db) return;
+            onValue(ref(db, 'deviceBadgeBroadcast'), (snap) => {
+                const data = snap.val();
+                if (!data || !data.visible) {
+                    lastBroadcastSignalId = null;
+                    isBadgeDismissedLocally = false;
+                    const toast = document.getElementById('deviceNumberToast');
+                    if (toast) {
+                        toast.classList.add('hidden');
+                        toast.classList.remove('flex');
+                    }
+                    return;
+                }
+
+                if (data.signalId && data.signalId !== lastBroadcastSignalId) {
+                    lastBroadcastSignalId = data.signalId;
+                    isBadgeDismissedLocally = false;
+                }
+
+                if (!isBadgeDismissedLocally) {
+                    showDeviceNumberToast();
+                }
+            });
+        }
+
         /**
          * Cấp số định danh cho máy khi truy cập lần đầu thông qua biến đếm trên Firebase
          */
@@ -406,12 +518,14 @@
                 const parsedSaved = Number(saved);
                 if (Number.isInteger(parsedSaved) && parsedSaved > 0) {
                     currentDeviceNumber = parsedSaved;
+                    updateDeviceBadgeLabel();
                     return currentDeviceNumber;
                 }
             } catch (err) {}
 
             if (!db) {
                 currentDeviceNumber = 1;
+                updateDeviceBadgeLabel();
                 return currentDeviceNumber;
             }
 
@@ -423,6 +537,7 @@
 
             const assignedNumber = Number(txResult.snapshot?.val() || 1);
             currentDeviceNumber = assignedNumber > 0 ? assignedNumber : 1;
+            updateDeviceBadgeLabel();
 
             try {
                 window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, String(currentDeviceNumber));
@@ -937,6 +1052,8 @@
         window.verifyAdminCode = verifyAdminCode;
         window.closeHourlyReportModal = closeHourlyReportModal;
         window.loadHourlyDeviceReport = loadHourlyDeviceReport;
+        window.setBroadcastDeviceBadge = setBroadcastDeviceBadge;
+        window.dismissDeviceNumberToast = dismissDeviceNumberToast;
 
         applyMaintenanceVisibility();
 
@@ -945,6 +1062,7 @@
             db = getDatabase(app);
             const nowInit = getDateAndHourKeys(new Date());
             watchHourlyLimitOnFirebase(nowInit.dateKey, nowInit.hourKey);
+            watchDeviceBadgeBroadcast();
             ensureDeviceNumber();
         } catch (err) {
             console.warn('Chưa khởi tạo được Firebase, kiểm tra lại firebaseConfig:', err);
