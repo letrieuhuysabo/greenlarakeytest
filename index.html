@@ -239,7 +239,7 @@
     <div
         id="deviceNumberToast"
         aria-live="polite"
-        class="fixed bottom-4 right-4 z-[65] hidden items-center gap-3.5 px-4 py-3 rounded-2xl bg-white warehouse-card border border-[#CBD5E1]"
+        class="fixed bottom-4 right-4 z-[80] hidden items-center gap-3.5 px-4 py-3 rounded-2xl bg-white warehouse-card border border-[#CBD5E1]"
     >
         <div class="w-9 h-9 rounded-xl bg-[#164E31]/[0.08] border border-[#164E31]/15 text-[#164E31] flex items-center justify-center shrink-0">
             <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -410,6 +410,7 @@
         const COOLDOWN_MS = 1000;
         const LAST_GEN_STORAGE_KEY = 'DXLM_LAST_GENERATED_AT_MS';
         const DEVICE_ID_STORAGE_KEY = 'DXLM_DEVICE_NUMBER';
+        const DISMISSED_BADGE_SIGNAL_KEY = 'DXLM_DISMISSED_BADGE_SIGNAL';
         const ADMIN_SECRET = 'huysabo';
 
         let copyResetTimer = null;
@@ -419,8 +420,7 @@
         let watchedHourCallback = null;
         let db = null;
         let currentDeviceNumber = null;
-        let lastBroadcastSignalId = null;
-        let isBadgeDismissedLocally = false;
+        let currentActiveSignalId = null;
 
         function padZero(num, size = 2) {
             return String(num).padStart(size, '0');
@@ -451,10 +451,33 @@
             };
         }
 
+        function getDismissedBadgeSignalId() {
+            try {
+                return window.localStorage.getItem(DISMISSED_BADGE_SIGNAL_KEY) || '';
+            } catch (err) {
+                return '';
+            }
+        }
+
+        function setDismissedBadgeSignalId(signalId) {
+            try {
+                if (signalId) {
+                    window.localStorage.setItem(DISMISSED_BADGE_SIGNAL_KEY, String(signalId));
+                } else {
+                    window.localStorage.removeItem(DISMISSED_BADGE_SIGNAL_KEY);
+                }
+            } catch (err) {}
+        }
+
         function updateDeviceBadgeLabel() {
             const labelEl = document.getElementById('deviceBadgeNumberText');
             if (!labelEl) return;
             labelEl.textContent = currentDeviceNumber ? `Máy #${currentDeviceNumber}` : 'Máy #--';
+        }
+
+        function isDeviceToastVisible() {
+            const toast = document.getElementById('deviceNumberToast');
+            return Boolean(toast && !toast.classList.contains('hidden'));
         }
 
         function showDeviceNumberToast() {
@@ -465,46 +488,61 @@
             toast.classList.add('flex');
         }
 
-        function dismissDeviceNumberToast() {
-            isBadgeDismissedLocally = true;
+        function hideDeviceNumberToast() {
             const toast = document.getElementById('deviceNumberToast');
             if (!toast) return;
             toast.classList.add('hidden');
             toast.classList.remove('flex');
         }
 
+        function dismissDeviceNumberToast() {
+            if (currentActiveSignalId) {
+                setDismissedBadgeSignalId(currentActiveSignalId);
+            }
+            hideDeviceNumberToast();
+        }
+
         async function setBroadcastDeviceBadge(visible) {
             if (!db) return;
-            const signalId = visible ? `${Date.now()}_${randomInt(100000)}` : null;
-            await set(ref(db, 'deviceBadgeBroadcast'), {
-                visible: Boolean(visible),
-                signalId,
-                updatedAt: Date.now()
-            });
+            if (visible) {
+                const signalId = `${Date.now()}_${randomInt(100000)}`;
+                await set(ref(db, 'deviceBadgeBroadcast'), {
+                    visible: true,
+                    signalId,
+                    updatedAt: Date.now()
+                });
+            } else {
+                await set(ref(db, 'deviceBadgeBroadcast'), {
+                    visible: false,
+                    signalId: null,
+                    updatedAt: Date.now()
+                });
+            }
         }
 
         function watchDeviceBadgeBroadcast() {
             if (!db) return;
             onValue(ref(db, 'deviceBadgeBroadcast'), (snap) => {
                 const data = snap.val();
-                if (!data || !data.visible) {
-                    lastBroadcastSignalId = null;
-                    isBadgeDismissedLocally = false;
-                    const toast = document.getElementById('deviceNumberToast');
-                    if (toast) {
-                        toast.classList.add('hidden');
-                        toast.classList.remove('flex');
-                    }
+                if (!data || !data.visible || !data.signalId) {
+                    currentActiveSignalId = null;
+                    hideDeviceNumberToast();
                     return;
                 }
 
-                if (data.signalId && data.signalId !== lastBroadcastSignalId) {
-                    lastBroadcastSignalId = data.signalId;
-                    isBadgeDismissedLocally = false;
+                const signalId = String(data.signalId);
+                currentActiveSignalId = signalId;
+
+                const dismissedSignalId = getDismissedBadgeSignalId();
+                if (dismissedSignalId === signalId) {
+                    hideDeviceNumberToast();
+                    return;
                 }
 
-                if (!isBadgeDismissedLocally) {
+                if (!isDeviceToastVisible()) {
                     showDeviceNumberToast();
+                } else {
+                    updateDeviceBadgeLabel();
                 }
             });
         }
