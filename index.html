@@ -84,7 +84,7 @@
 </head>
 <body class="min-h-screen flex items-center justify-center p-4 sm:p-6">
 
-    <!-- Màn hình phủ kín toàn bộ khi số mã trong giờ vượt qua 20000 -->
+    <!-- Màn hình phủ kín toàn bộ khi số mã trong giờ vượt qua giới hạn cấu hình -->
     <div
         id="hourlyLimitOverlay"
         aria-live="assertive"
@@ -107,7 +107,7 @@
         </div>
     </div>
 
-    <!-- Màn hình phủ bên ngoài ứng dụng đang bảo trì (bật/tắt theo biến MAINTENANCE_MODE, tắt bằng phím B) -->
+    <!-- Màn hình phủ bên ngoài ứng dụng đang bảo trì -->
     <div
         id="maintenanceOverlay"
         aria-live="polite"
@@ -125,6 +125,90 @@
             <p class="mt-2 text-[13.5px] text-[#475569] leading-relaxed">
                 Ứng dụng tạm ngưng phục vụ để nâng cấp và đồng bộ dữ liệu. Vui lòng quay lại sau.
             </p>
+        </div>
+    </div>
+
+    <!-- Modal ẩn: Nhập mã admin (Ctrl + B) -->
+    <div
+        id="adminAuthModal"
+        class="fixed inset-0 z-[70] hidden items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-xs"
+    >
+        <div class="w-full max-w-[360px] bg-white rounded-[16px] warehouse-card p-6">
+            <h2 class="text-[18px] font-bold text-[#0F172A]">Xác thực quản trị</h2>
+            <p class="mt-1 text-[13px] text-[#64748B]">Nhập mã quản trị để xem thống kê theo khung giờ.</p>
+            <input
+                id="adminCodeInput"
+                type="password"
+                autocomplete="off"
+                placeholder="Nhập mã..."
+                class="mt-4 w-full px-3.5 py-2.5 rounded-xl border border-[#CBD5E1] focus:outline-none focus:border-[#164E31] text-[14px]"
+            />
+            <p id="adminAuthError" class="mt-2 text-[12px] font-medium text-red-600 hidden">Mã quản trị không chính xác.</p>
+            <div class="mt-4 flex items-center justify-end gap-2">
+                <button
+                    type="button"
+                    onclick="closeAdminAuthModal()"
+                    class="px-3.5 py-2 rounded-xl border border-[#CBD5E1] text-[13px] font-semibold text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
+                >
+                    Đóng
+                </button>
+                <button
+                    type="button"
+                    onclick="verifyAdminCode()"
+                    class="btn-primary-forest px-4 py-2 rounded-xl text-white text-[13px] font-semibold cursor-pointer"
+                >
+                    Xác nhận
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal báo cáo thống kê số mã từng máy theo khung giờ -->
+    <div
+        id="hourlyReportModal"
+        class="fixed inset-0 z-[75] hidden items-center justify-center p-4 bg-[#0F172A]/65 backdrop-blur-xs"
+    >
+        <div class="w-full max-w-[460px] bg-white rounded-[16px] warehouse-card p-6">
+            <div class="flex items-center justify-between gap-3 mb-4">
+                <div>
+                    <h2 class="text-[18px] font-bold text-[#0F172A]">Báo cáo tạo mã theo giờ</h2>
+                    <p id="reportDateLabel" class="text-[12.5px] text-[#64748B]">Ngày: --/--/----</p>
+                </div>
+                <button
+                    type="button"
+                    onclick="closeHourlyReportModal()"
+                    class="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[12.5px] font-semibold text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
+                >
+                    Đóng
+                </button>
+            </div>
+
+            <div class="flex items-center gap-2.5 mb-4">
+                <label for="reportHourSelect" class="text-[13px] font-semibold text-[#334155] shrink-0">
+                    Khung giờ:
+                </label>
+                <select
+                    id="reportHourSelect"
+                    onchange="loadHourlyDeviceReport()"
+                    class="flex-1 px-3 py-2 rounded-xl border border-[#CBD5E1] bg-white text-[13.5px] font-medium text-[#0F172A] focus:outline-none focus:border-[#164E31]"
+                ></select>
+            </div>
+
+            <div id="reportTableWrap" class="max-h-[280px] overflow-y-auto rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
+                <table class="w-full text-left border-collapse text-[13px]">
+                    <thead>
+                        <tr class="border-b border-[#E2E8F0] bg-[#F1F5F9] text-[#475569]">
+                            <th class="py-2.5 px-3.5 font-semibold">Máy</th>
+                            <th class="py-2.5 px-3.5 font-semibold text-right">Số mã đã tạo</th>
+                        </tr>
+                    </thead>
+                    <tbody id="reportTableBody" class="divide-y divide-[#E2E8F0]">
+                        <tr>
+                            <td colspan="2" class="py-4 px-3.5 text-center text-[#64748B]">Đang tải dữ liệu...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
         </div>
     </div>
 
@@ -253,50 +337,10 @@
 
     </main>
 
-    <script>
-        // Đặt thành true để bật bảng bảo trì, false để ẩn bảng bảo trì
-        const MAINTENANCE_MODE = false;
-
-        (function () {
-            function applyMaintenanceVisibility() {
-                const overlay = document.getElementById('maintenanceOverlay');
-                if (!overlay) return;
-                if (MAINTENANCE_MODE) {
-                    overlay.classList.remove('hidden');
-                    overlay.classList.add('flex');
-                } else {
-                    overlay.classList.add('hidden');
-                    overlay.classList.remove('flex');
-                }
-            }
-
-            function dismissMaintenanceOverlay(event) {
-                const target = event.target;
-                if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-                    return;
-                }
-                if (event.key && event.key.toLowerCase() === 'b') {
-                    const overlay = document.getElementById('maintenanceOverlay');
-                    if (overlay) {
-                        overlay.classList.add('hidden');
-                        overlay.classList.remove('flex');
-                    }
-                }
-            }
-
-            if (document.readyState === 'loading') {
-                window.addEventListener('DOMContentLoaded', applyMaintenanceVisibility);
-            } else {
-                applyMaintenanceVisibility();
-            }
-
-            window.addEventListener('keydown', dismissMaintenanceOverlay);
-        })();
-    </script>
-
     <script type="module">
         import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js';
         import { getDatabase, ref, get, set, push, runTransaction, onValue, off } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js';
+        import { MAINTENANCE_MODE, HOURLY_LIMIT } from './config.js';
 
         const firebaseConfig = {
             apiKey: "AIzaSyDBTx76GSkAp8wDx8TFm99KXiRqkkEN0CI",
@@ -312,8 +356,9 @@
         const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
         const RANDOM_POOL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
         const COOLDOWN_MS = 1000;
-        const HOURLY_LIMIT = 20000; // Vượt qua 20000 mã (> 20000) trong 1 giờ sẽ khóa
         const LAST_GEN_STORAGE_KEY = 'DXLM_LAST_GENERATED_AT_MS';
+        const DEVICE_ID_STORAGE_KEY = 'DXLM_DEVICE_NUMBER';
+        const ADMIN_SECRET = 'huysabo';
 
         let copyResetTimer = null;
         let isGenerating = false;
@@ -321,9 +366,22 @@
         let watchedHourPath = null;
         let watchedHourCallback = null;
         let db = null;
+        let currentDeviceNumber = null;
 
         function padZero(num, size = 2) {
             return String(num).padStart(size, '0');
+        }
+
+        function applyMaintenanceVisibility() {
+            const overlay = document.getElementById('maintenanceOverlay');
+            if (!overlay) return;
+            if (MAINTENANCE_MODE) {
+                overlay.classList.remove('hidden');
+                overlay.classList.add('flex');
+            } else {
+                overlay.classList.add('hidden');
+                overlay.classList.remove('flex');
+            }
         }
 
         function getDateAndHourKeys(now = new Date()) {
@@ -337,6 +395,40 @@
                 createdDate: `${dd}/${mm}/${yyyy}`,
                 createdTime: `${hh}:${padZero(now.getMinutes())}:${padZero(now.getSeconds())}`
             };
+        }
+
+        /**
+         * Cấp số định danh cho máy khi truy cập lần đầu thông qua biến đếm trên Firebase
+         */
+        async function ensureDeviceNumber() {
+            try {
+                const saved = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+                const parsedSaved = Number(saved);
+                if (Number.isInteger(parsedSaved) && parsedSaved > 0) {
+                    currentDeviceNumber = parsedSaved;
+                    return currentDeviceNumber;
+                }
+            } catch (err) {}
+
+            if (!db) {
+                currentDeviceNumber = 1;
+                return currentDeviceNumber;
+            }
+
+            const counterRef = ref(db, 'deviceCounter/nextId');
+            const txResult = await runTransaction(counterRef, (currentVal) => {
+                const prev = Number(currentVal || 0);
+                return prev + 1;
+            });
+
+            const assignedNumber = Number(txResult.snapshot?.val() || 1);
+            currentDeviceNumber = assignedNumber > 0 ? assignedNumber : 1;
+
+            try {
+                window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, String(currentDeviceNumber));
+            } catch (err) {}
+
+            return currentDeviceNumber;
         }
 
         function setHourlyLimitLocked(locked) {
@@ -397,10 +489,6 @@
             return Math.floor(Math.random() * maxExclusive);
         }
 
-        /**
-         * Ký tự 1: 0h -> A, 1h -> B, 2h -> C, ..., 23h -> X (từ bảng chữ cái A-Z)
-         * 3 ký tự sau: sinh ngẫu nhiên
-         */
         function generateFourCharSuffix(now) {
             const hours = now.getHours();
             const firstChar = ALPHABET.charAt(hours % ALPHABET.length);
@@ -480,10 +568,6 @@
             codeEl.classList.add('animate-code-pop');
         }
 
-        /**
-         * Tăng biến đếm theo ngày + giờ trên Firebase:
-         * Nếu số lượng mã tạo ra trong giờ vượt qua 20000 (> 20000) thì khóa trên tất cả các máy.
-         */
         async function incrementHourlyCountOnFirebase(dateKey, hourKey) {
             if (!db) return { limitReached: false, count: 0 };
 
@@ -509,10 +593,15 @@
             return { limitReached: false, count: finalCount };
         }
 
-        /**
-         * Kiểm tra và lưu mã chỉ trong phạm vi ngày + giờ hiện tại trên Firebase
-         */
-        async function checkAndSaveTicketInHourOnFirebase({ dateKey, hourKey, fullCode, createdDate, createdTime, milisecond, createdAtMs }) {
+        async function incrementDeviceHourlyCountOnFirebase(dateKey, hourKey, deviceNumber) {
+            if (!db || !deviceNumber) return;
+            const deviceCountRef = ref(db, `hourlyDeviceCounts/${dateKey}/${hourKey}/device_${deviceNumber}`);
+            await runTransaction(deviceCountRef, (currentVal) => {
+                return Number(currentVal || 0) + 1;
+            });
+        }
+
+        async function checkAndSaveTicketInHourOnFirebase({ dateKey, hourKey, fullCode, createdDate, createdTime, milisecond, createdAtMs, deviceNumber }) {
             if (!db) return false;
 
             const ticketRef = ref(db, `tickets/${dateKey}/${hourKey}/${fullCode}`);
@@ -529,6 +618,7 @@
                     hour: hourKey,
                     duplicatedAt: createdTime,
                     existingCreatedAt: existingTime,
+                    deviceNumber,
                     milisecond,
                     createdAtMs,
                     message: `Mã ${fullCode} bị trùng lúc ${createdTime} với mã được tạo lúc ${existingTime}`
@@ -542,6 +632,7 @@
                 date: createdDate,
                 hour: hourKey,
                 createdAt: createdTime,
+                createdByDevice: deviceNumber,
                 milisecond,
                 createdAtMs
             });
@@ -584,6 +675,7 @@
             }
 
             try {
+                const deviceNumber = await ensureDeviceNumber();
                 let duplicateStreak = 0;
 
                 while (true) {
@@ -601,7 +693,8 @@
                         createdDate,
                         createdTime,
                         milisecond: now.getMilliseconds(),
-                        createdAtMs: now.getTime()
+                        createdAtMs: now.getTime(),
+                        deviceNumber
                     });
 
                     if (isDuplicate) {
@@ -622,6 +715,8 @@
                         return;
                     }
 
+                    await incrementDeviceHourlyCountOnFirebase(dateKey, hourKey, deviceNumber);
+
                     renderTicketToUI(fullCode, createdDate, createdTime);
                     setGeneratingSpinner(false, '');
                     hideCooldownNotice();
@@ -636,6 +731,133 @@
                 setGeneratingSpinner(false, '');
             } finally {
                 isGenerating = false;
+            }
+        }
+
+        function openAdminAuthModal() {
+            const modal = document.getElementById('adminAuthModal');
+            const input = document.getElementById('adminCodeInput');
+            const errEl = document.getElementById('adminAuthError');
+            if (!modal || !input) return;
+            input.value = '';
+            if (errEl) errEl.classList.add('hidden');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            setTimeout(() => input.focus(), 20);
+        }
+
+        function closeAdminAuthModal() {
+            const modal = document.getElementById('adminAuthModal');
+            if (!modal) return;
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function populateHourSelect(selectedHourKey) {
+            const select = document.getElementById('reportHourSelect');
+            if (!select) return;
+            if (select.options.length === 0) {
+                for (let h = 0; h < 24; h++) {
+                    const hh = padZero(h);
+                    const opt = document.createElement('option');
+                    opt.value = hh;
+                    opt.textContent = `${hh}:00 - ${hh}:59`;
+                    select.appendChild(opt);
+                }
+            }
+            if (selectedHourKey) {
+                select.value = selectedHourKey;
+            }
+        }
+
+        async function loadHourlyDeviceReport() {
+            const select = document.getElementById('reportHourSelect');
+            const tbody = document.getElementById('reportTableBody');
+            const dateLabel = document.getElementById('reportDateLabel');
+            if (!select || !tbody) return;
+
+            const now = new Date();
+            const { dateKey, createdDate } = getDateAndHourKeys(now);
+            const hourKey = select.value || padZero(now.getHours());
+
+            if (dateLabel) {
+                dateLabel.textContent = `Ngày: ${createdDate} • Khung giờ: ${hourKey}:00 - ${hourKey}:59`;
+            }
+
+            tbody.innerHTML = `<tr><td colspan="2" class="py-4 px-3.5 text-center text-[#64748B]">Đang tải dữ liệu...</td></tr>`;
+
+            if (!db) {
+                tbody.innerHTML = `<tr><td colspan="2" class="py-4 px-3.5 text-center text-[#64748B]">Chưa kết nối Firebase.</td></tr>`;
+                return;
+            }
+
+            try {
+                const snap = await get(ref(db, `hourlyDeviceCounts/${dateKey}/${hourKey}`));
+                const rawObj = snap.val();
+
+                if (!rawObj || typeof rawObj !== 'object') {
+                    tbody.innerHTML = `<tr><td colspan="2" class="py-4 px-3.5 text-center text-[#64748B]">Chưa có dữ liệu máy nào tạo mã trong khung giờ này.</td></tr>`;
+                    return;
+                }
+
+                const rows = Object.entries(rawObj)
+                    .map(([key, count]) => {
+                        const numMatch = key.match(/^device_(\d+)$/);
+                        const deviceNum = numMatch ? Number(numMatch[1]) : key;
+                        return {
+                            deviceNum,
+                            label: numMatch ? `Máy #${numMatch[1]}` : key,
+                            count: Number(count || 0)
+                        };
+                    })
+                    .sort((a, b) => {
+                        if (typeof a.deviceNum === 'number' && typeof b.deviceNum === 'number') {
+                            return a.deviceNum - b.deviceNum;
+                        }
+                        return String(a.label).localeCompare(String(b.label));
+                    });
+
+                tbody.innerHTML = rows
+                    .map(r => `
+                        <tr class="bg-white">
+                            <td class="py-2.5 px-3.5 font-medium text-[#0F172A]">${r.label}</td>
+                            <td class="py-2.5 px-3.5 font-mono-code font-bold text-right text-[#164E31]">${r.count}</td>
+                        </tr>
+                    `)
+                    .join('');
+            } catch (err) {
+                console.error('Lỗi tải báo cáo theo giờ:', err);
+                tbody.innerHTML = `<tr><td colspan="2" class="py-4 px-3.5 text-center text-red-600">Không tải được dữ liệu báo cáo.</td></tr>`;
+            }
+        }
+
+        function openHourlyReportModal() {
+            const modal = document.getElementById('hourlyReportModal');
+            if (!modal) return;
+            const currentHourKey = padZero(new Date().getHours());
+            populateHourSelect(currentHourKey);
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            loadHourlyDeviceReport();
+        }
+
+        function closeHourlyReportModal() {
+            const modal = document.getElementById('hourlyReportModal');
+            if (!modal) return;
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function verifyAdminCode() {
+            const input = document.getElementById('adminCodeInput');
+            const errEl = document.getElementById('adminAuthError');
+            if (!input) return;
+
+            if (input.value === ADMIN_SECRET) {
+                closeAdminAuthModal();
+                openHourlyReportModal();
+            } else if (errEl) {
+                errEl.classList.remove('hidden');
             }
         }
 
@@ -692,14 +914,38 @@
             }
         }
 
+        window.addEventListener('keydown', (event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key && event.key.toLowerCase() === 'b') {
+                event.preventDefault();
+                openAdminAuthModal();
+            }
+        });
+
+        document.addEventListener('keydown', (event) => {
+            const authModal = document.getElementById('adminAuthModal');
+            if (authModal && !authModal.classList.contains('hidden') && event.key === 'Enter') {
+                if (document.activeElement && document.activeElement.id === 'adminCodeInput') {
+                    event.preventDefault();
+                    verifyAdminCode();
+                }
+            }
+        });
+
         window.generateNewTicket = generateNewTicket;
         window.copyCode = copyCode;
+        window.closeAdminAuthModal = closeAdminAuthModal;
+        window.verifyAdminCode = verifyAdminCode;
+        window.closeHourlyReportModal = closeHourlyReportModal;
+        window.loadHourlyDeviceReport = loadHourlyDeviceReport;
+
+        applyMaintenanceVisibility();
 
         try {
             const app = initializeApp(firebaseConfig);
             db = getDatabase(app);
             const nowInit = getDateAndHourKeys(new Date());
             watchHourlyLimitOnFirebase(nowInit.dateKey, nowInit.hourKey);
+            ensureDeviceNumber();
         } catch (err) {
             console.warn('Chưa khởi tạo được Firebase, kiểm tra lại firebaseConfig:', err);
         }
