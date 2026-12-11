@@ -492,6 +492,12 @@
             setLastGeneratedAtMs(nowCheck.getTime());
             setGeneratingSpinner(false, '');
 
+            const codeEl = document.getElementById('ticketCode');
+            const previousCode = codeEl ? codeEl.textContent.trim() : '';
+            if (codeEl) {
+                codeEl.textContent = 'Đang tạo mã';
+            }
+
             try {
                 let duplicateStreak = 0;
 
@@ -539,6 +545,9 @@
                 }
             } catch (err) {
                 console.error('Lỗi khi kiểm tra/lưu mã trên Firebase:', err);
+                if (codeEl) {
+                    codeEl.textContent = previousCode && previousCode !== 'Đang tạo mã' ? previousCode : 'Lỗi tạo mã';
+                }
                 setGeneratingSpinner(false, '');
             } finally {
                 isGenerating = false;
