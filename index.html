@@ -84,6 +84,29 @@
 </head>
 <body class="min-h-screen flex items-center justify-center p-4 sm:p-6">
 
+    <!-- Màn hình phủ kín toàn bộ khi đạt giới hạn 1.000.000 mã trong ngày -->
+    <div
+        id="dailyLimitOverlay"
+        aria-live="assertive"
+        class="fixed inset-0 z-[60] hidden items-center justify-center p-4 bg-[#0F172A]"
+    >
+        <div class="w-full max-w-[420px] bg-white rounded-[16px] warehouse-card p-6 sm:p-8 text-center">
+            <div class="mx-auto mb-4 w-12 h-12 rounded-xl bg-red-50 border border-red-200 text-red-700 flex items-center justify-center">
+                <svg class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="12" x2="12" y1="8" y2="12"/>
+                    <line x1="12" x2="12.01" y1="16" y2="16"/>
+                </svg>
+            </div>
+            <h2 class="text-[20px] font-bold tracking-tight text-[#0F172A]">
+                Đã hết mã trong ngày
+            </h2>
+            <p class="mt-2.5 text-[14px] text-[#475569] leading-relaxed">
+                Đã hết mã trong ngày, vui lòng liên hệ Dương Duy hoặc Triệu Huy để xử lý.
+            </p>
+        </div>
+    </div>
+
     <!-- Màn hình phủ bên ngoài ứng dụng đang bảo trì (bật/tắt theo biến MAINTENANCE_MODE, tắt bằng phím B) -->
     <div
         id="maintenanceOverlay"
@@ -273,7 +296,7 @@
 
     <script type="module">
         import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js';
-        import { getDatabase, ref, get, set, push } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js';
+        import { getDatabase, ref, get, set, push, runTransaction, onValue } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js';
 
         const firebaseConfig = {
             apiKey: "AIzaSyDBTx76GSkAp8wDx8TFm99KXiRqkkEN0CI",
@@ -290,14 +313,57 @@
         const DIGITS = '0123456789';
         const ALL_CHARS = LETTERS + DIGITS;
         const COOLDOWN_MS = 1000;
+        const DAILY_LIMIT = 1000000;
         const LAST_GEN_STORAGE_KEY = 'DXLM_LAST_GENERATED_AT_MS';
 
         let copyResetTimer = null;
         let isGenerating = false;
+        let isDailyLimitReached = false;
         let db = null;
 
         function padZero(num, size = 2) {
             return String(num).padStart(size, '0');
+        }
+
+        function getTodayDateKey(now = new Date()) {
+            const yyyy = now.getFullYear();
+            const mm = padZero(now.getMonth() + 1);
+            const dd = padZero(now.getDate());
+            return `${yyyy}${mm}${dd}`;
+        }
+
+        function setDailyLimitLocked(locked) {
+            isDailyLimitReached = Boolean(locked);
+            const overlay = document.getElementById('dailyLimitOverlay');
+            const refreshBtn = document.getElementById('refreshBtn');
+
+            if (overlay) {
+                if (isDailyLimitReached) {
+                    overlay.classList.remove('hidden');
+                    overlay.classList.add('flex');
+                } else {
+                    overlay.classList.add('hidden');
+                    overlay.classList.remove('flex');
+                }
+            }
+
+            if (refreshBtn) {
+                refreshBtn.disabled = isDailyLimitReached;
+                if (isDailyLimitReached) {
+                    refreshBtn.classList.add('opacity-60', 'cursor-not-allowed', 'pointer-events-none');
+                } else {
+                    refreshBtn.classList.remove('opacity-60', 'cursor-not-allowed', 'pointer-events-none');
+                }
+            }
+        }
+
+        function watchDailyLimitOnFirebase(dateKey) {
+            if (!db) return;
+            const countRef = ref(db, `dailyCounts/${dateKey}/count`);
+            onValue(countRef, (snap) => {
+                const count = Number(snap.val() || 0);
+                setDailyLimitLocked(count >= DAILY_LIMIT);
+            });
         }
 
         function hashFnv1a(input) {
@@ -400,7 +466,7 @@
                 }
             } else {
                 refreshIcon.classList.remove('animate-spin-continuous');
-                refreshBtn.disabled = false;
+                refreshBtn.disabled = isDailyLimitReached;
                 refreshBtn.classList.remove('opacity-70', 'cursor-not-allowed');
                 if (!noteText) {
                     statusNote.textContent = '';
@@ -434,6 +500,36 @@
             codeEl.classList.remove('animate-code-pop');
             void codeEl.offsetWidth;
             codeEl.classList.add('animate-code-pop');
+        }
+
+        /**
+         * Tăng biến đếm số mã trong ngày trên Firebase:
+         * - Nếu đã >= DAILY_LIMIT (1.000.000): không tăng thêm, khóa toàn bộ máy và trả về { limitReached: true }.
+         * - Ngược lại tăng count lên 1 và trả về { limitReached: false, count }.
+         */
+        async function incrementDailyCountOnFirebase(dateKey) {
+            if (!db) return { limitReached: false, count: 0 };
+
+            const countRef = ref(db, `dailyCounts/${dateKey}/count`);
+            const txResult = await runTransaction(countRef, (currentVal) => {
+                const currentCount = Number(currentVal || 0);
+                if (currentCount >= DAILY_LIMIT) {
+                    return currentCount;
+                }
+                return currentCount + 1;
+            });
+
+            const finalCount = Number(txResult.snapshot?.val() || 0);
+            if (!txResult.committed || finalCount >= DAILY_LIMIT) {
+                const checkSnap = await get(countRef);
+                const latestCount = Number(checkSnap.val() || finalCount);
+                if (latestCount >= DAILY_LIMIT) {
+                    setDailyLimitLocked(true);
+                    return { limitReached: true, count: latestCount };
+                }
+            }
+
+            return { limitReached: false, count: finalCount };
         }
 
         async function checkAndSaveTicketOnFirebase({ dateKey, fullCode, createdDate, createdTime, milisecond, createdAtMs }) {
@@ -472,9 +568,23 @@
         }
 
         async function generateNewTicket() {
-            if (isGenerating) return;
+            if (isGenerating || isDailyLimitReached) {
+                if (isDailyLimitReached) setDailyLimitLocked(true);
+                return;
+            }
 
             const nowCheck = new Date();
+            const todayKey = getTodayDateKey(nowCheck);
+            watchDailyLimitOnFirebase(todayKey);
+
+            if (db) {
+                const currentCountSnap = await get(ref(db, `dailyCounts/${todayKey}/count`));
+                if (Number(currentCountSnap.val() || 0) >= DAILY_LIMIT) {
+                    setDailyLimitLocked(true);
+                    return;
+                }
+            }
+
             const elapsed = nowCheck.getTime() - getLastGeneratedAtMs();
             if (elapsed >= 0 && elapsed < COOLDOWN_MS) {
                 showCooldownNotice();
@@ -529,6 +639,12 @@
                         );
                         await new Promise(resolve => setTimeout(resolve, 120));
                         continue;
+                    }
+
+                    const counterResult = await incrementDailyCountOnFirebase(dateKey);
+                    if (counterResult.limitReached) {
+                        setGeneratingSpinner(false, '');
+                        return;
                     }
 
                     renderTicketToUI(fullCode, createdDate, createdTime);
@@ -607,6 +723,7 @@
         try {
             const app = initializeApp(firebaseConfig);
             db = getDatabase(app);
+            watchDailyLimitOnFirebase(getTodayDateKey());
         } catch (err) {
             console.warn('Chưa khởi tạo được Firebase, kiểm tra lại firebaseConfig:', err);
         }
